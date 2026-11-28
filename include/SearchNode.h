@@ -10,7 +10,6 @@
 #include <utility>
 #include <stack.h>
 
-#define nullptr 0
 static bool abs_compare(int a, int b)
 {
     return (std::abs(a) < std::abs(b));
@@ -76,6 +75,8 @@ public:
 	int lower_bound_distance(Node*);
 	void linear_scan_node(Node*);
 	int num_compare;
+	int found_radius;      // smallest radius at which the query was found, -1 if none
+	bool stop_at_first;    // stop the search at the first radius with a hit
 	UINT32** results;
 	UINT32* res;
 
@@ -123,6 +124,11 @@ SearchNode::SearchNode(UINT8* _code,UINT32 _B_over_8, int _max_lvl ,int _R, int 
 	query_normchunks = (UINT8*) malloc(num_chunks * sizeof(UINT8));
 
 	num_res = (UINT32*) malloc((B+1) * sizeof(UINT32));
+	stacks_hammd = new stack*[B+1];
+	for(int i=0;i<B+1;i++)
+		stacks_hammd[i] = new stack();
+	found_radius = -1;
+	stop_at_first = true;
 	par_solutions();
 
 
@@ -145,10 +151,11 @@ void SearchNode::setQuery(UINT8* _query) {
 	query = _query;
 	num_compare = 0;
 	num_found = 0;
+	found_radius = -1;
 
-	stacks_hammd = new stack*[B+1];
+	// reuse the per-radius stacks instead of allocating new ones per query
 	for(int i=0;i<B+1;i++)
-		stacks_hammd[i] = new stack();
+		stacks_hammd[i]->clear();
 
 
 
@@ -317,6 +324,11 @@ tuple<int,int> SearchNode::HNN_search() {
 		//	break;
 		//}
         //break;
+		if(num_found > 0 && found_radius < 0) {
+			found_radius = hamm_radius;
+			if(stop_at_first)
+				break;
+		}
 		hamm_radius++;
 		
 		//if(hamm_radius>B/2)
@@ -375,92 +387,29 @@ int SearchNode::lower_bound_distance(Node* node) {
     //cout<< "sumDiff is "<< sum_diff<<endl;
 	return sum_diff;
 }
-#define MOST_LEFT_BIT_UINT8 (UINT8_MAX / 2 + 1)
-std::string get_bit (uint8_t *byte)
-{
-    int B_over_8 = 128/8;
-    string result = "";
-    for(size_t i=0;i<B_over_8;i++)
-        for (size_t j = 0; j < 8; j++) {
-          if (byte[i] & (MOST_LEFT_BIT_UINT8 >> j))
-            result+="1";
-          else
-            result+="0";
-        }
-	return result;
-}
-
-std::vector<std::vector<int> > transpose( const std::vector<string > &b)
-{
-    if (b.size() == 0)
-        //return ;
-        cerr << "Error reaching to db." << endl;
-
-    std::vector<std::vector<int>> trans_vec(b[1].size(), std::vector<int>());
-
-    for (size_t i = 0; i < b.size(); i++)
-    {
-        for (size_t j = 0; j < b[i].size(); j++)
-        {
-            trans_vec[j].push_back(b[i][j] -  '0');
-        }
-    }
-
-    return trans_vec;
-}
-
+// Scans every code stored in a leaf. A code's distance to the query is the
+// number of mismatching bases (k minus the number of shared one-hot bits). The
+// query counts as found in this leaf if its closest code is within the current
+// radius. This is the same rule as the original string-based version, using
+// popcount instead of building bit strings, and works for any supported k.
 void SearchNode::linear_scan_node(Node* node) {
-	int hammd;
-    uint8_t* byte_value;
-    std::vector<string> bitString= {""};
-    std::vector<int> keys;
-	if(lower_bound_distance(node) == hamm_radius) {
-		LL_node* curr= node->head_list_codes;
-		while(curr != nullptr) {
-
-            byte_value = code + (UINT64)curr->index*(B_over_8);
-            bitString.push_back(get_bit(byte_value));
-			num_compare++;
-
-			//num_res[hammd]++;
-			curr = curr->next;
-		}
-        string query_bit_string = get_bit(query);
-        int distance;
-        std::vector< std::vector<int>> bitvalue_t = transpose(bitString);
-        std::vector<int>  sumvec(bitvalue_t[0].size());
-
-        std::vector<int> keys;
-
-        for (int i = 0; i < query_bit_string.size(); i++){
-            if (query_bit_string[i] == '1')
-                keys.push_back(i);
-        }
-        int c=0;
-        //cout << keys.size()<<endl;
-        for (auto k:keys){
-            //std::vector<int>  sumvec(bitvalue_t[1].size());
-
-            std::vector<int> dbCol = bitvalue_t[k];
-            
-            for (c = 0; c < dbCol.size(); c++) {
-                
-                sumvec[c] += dbCol[c];
-
-            }
-        }
-        distance = 32 - std::max_element(sumvec.begin(), sumvec.end())[0];
-
-        keys.clear();
-        sumvec.clear();
-        if (distance <= hamm_radius){
-            num_found++;
-        }
-	}
-	else
+	if(lower_bound_distance(node) != hamm_radius) {
 		printf("error2, hamm radius is%d but lower is %d, and depth is %d\n",hamm_radius,lower_bound_distance(node),node->depth);
-	return;
-
+		return;
+	}
+	const int k = B / 4;
+	int best = -1;
+	for(LL_node* curr = node->head_list_codes; curr != nullptr; curr = curr->next) {
+		UINT8* c = code + (UINT64)curr->index*(B_over_8);
+		int shared = 0;
+		for(UINT32 b=0; b<B_over_8; b++)
+			shared += __builtin_popcount((unsigned)(c[b] & query[b]));
+		if(shared > best)
+			best = shared;
+		num_compare++;
+	}
+	if(best >= 0 && k - best <= hamm_radius)
+		num_found++;
 }
 
 
