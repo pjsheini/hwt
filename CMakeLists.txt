@@ -1,33 +1,29 @@
-cmake_minimum_required(VERSION 2.6)
-project ("hwt_pj" CXX)
+cmake_minimum_required(VERSION 3.10)
+project(hwt CXX)
+
 set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
 
-#find_library(HDF5_LIB hdf5)
-set(HDF5_LIB "/usr/lib/x86_64-linux-gnu/hdf5/serial/libhdf5.so")
-
-set (CMAKE_CXX_FLAGS "-DSINGLE_CORE -O2 -fopenmp -DNDEBUG -std=c++0x")
 find_package(OpenMP REQUIRED)
+find_package(ZLIB REQUIRED)
 
-if(NOT WIN32)
-	find_package(PkgConfig QUIET)
-endif()
+include_directories("${PROJECT_SOURCE_DIR}/include")
 
-if(PKG_CONFIG_FOUND)
-	pkg_check_modules(LIBPMEMOBJ++ REQUIRED libpmemobj++)
-else()
-	find_package(LIBPMEMOBJ++ REQUIRED)
-endif()
+# Shared input/output code
+add_library(hwt_common STATIC src/kmer_io.cpp src/tool_common.cpp)
+target_link_libraries(hwt_common PUBLIC OpenMP::OpenMP_CXX ZLIB::ZLIB)
 
-include_directories ("${PROJECT_SOURCE_DIR}/include")
-include_directories("/usr/include/hdf5/serial/")
+add_executable(hwt src/node.cpp interface/hwt_interface.cpp)
+target_link_libraries(hwt hwt_common)
 
-link_directories(${LIBPMEMOBJ++_LIBRARY_DIRS})
+# SINGLE_CORE: linscan_query runs single-threaded; the driver parallelises
+# across query chunks instead.
+add_executable(linscan src/linscan.cpp interface/linscan_interface.cpp)
+target_compile_definitions(linscan PRIVATE SINGLE_CORE)
+target_link_libraries(linscan hwt_common)
 
-add_executable (hwt_pj src/node.cpp src/root_node.cpp src/Preprocessing.cpp interface/hwt_interface.cpp)
-target_link_libraries (hwt_pj ${HDF5_LIB} "${LIBPMEMKV_LIBRARIES}" ${LIBPMEMOBJ++_LIBRARIES} OpenMP::OpenMP_CXX)
-
-project (linscan)
-add_executable (linscan interface/linscan_interface.cpp src/linscan.cpp src/loadVar.cpp)
-target_link_libraries (linscan ${HDF5_LIB} "${LIBPMEMKV_LIBRARIES}" ${LIBPMEMOBJ++_LIBRARIES} OpenMP::OpenMP_CXX)
-
-
+install(TARGETS hwt linscan RUNTIME DESTINATION bin)

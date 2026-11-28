@@ -3,7 +3,6 @@
 #ifndef STACK_H_
 #define STACK_H_
 
-#define nullptr 0
 
 class stack{
 public:
@@ -16,6 +15,7 @@ public:
 	Node* pop();
 	Node* pop_nofree();
 	entry* top();
+	void clear();
 	~stack();
 };
 
@@ -66,6 +66,17 @@ Node* stack::pop_nofree() {
 
 entry* stack::top() {
 	return tail;
+}
+
+void stack::clear() {
+	entry* current = head;
+	while(current!=nullptr) {
+		entry* n = current->next;
+		delete current;
+		current = n;
+	}
+	head = tail = nullptr;
+	size = 0;
 }
 
 stack::~stack() {
