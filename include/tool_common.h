@@ -20,6 +20,7 @@ struct Options {
     // HWT-only
     int capacity = 5;
     int max_depth = 10;
+    bool approx = false;
 };
 
 // Parses argv. `hwt` enables the tree-specific options. Exits on bad input.

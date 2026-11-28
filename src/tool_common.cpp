@@ -34,7 +34,9 @@ void usage(const char* prog, bool hwt, FILE* out) {
     if (hwt)
         fprintf(out,
                 "  -c, --capacity INT      leaf size that triggers a split [5]\n"
-                "  -L, --max-depth INT     maximum tree depth [10]\n");
+                "  -L, --max-depth INT     maximum tree depth [10]\n"
+                "  -a, --approx            faster, original search rule; may miss matches\n"
+                "                          (every reported hit is still real)\n");
     fprintf(out,
             "\n"
             "Output:\n"
@@ -64,9 +66,9 @@ Options parse_options(int argc, char** argv, const char* prog, bool hwt) {
         {"max-queries", required_argument, 0, 'n'}, {"threads", required_argument, 0, 't'},
         {"capacity", required_argument, 0, 'c'}, {"max-depth", required_argument, 0, 'L'},
         {"out", required_argument, 0, 'o'},      {"per-kmer", required_argument, 0, 'p'},
-        {"quiet", no_argument, 0, 'Q'},          {"help", no_argument, 0, 'h'},
+        {"quiet", no_argument, 0, 'Q'},          {"approx", no_argument, 0, 'a'},          {"help", no_argument, 0, 'h'},
         {0, 0, 0, 0}};
-    const char* shortopts = hwt ? "d:q:k:r:n:t:c:L:o:p:Qh" : "d:q:k:r:n:t:o:p:Qh";
+    const char* shortopts = hwt ? "d:q:k:r:n:t:c:L:o:p:aQh" : "d:q:k:r:n:t:o:p:Qh";
     int c;
     while ((c = getopt_long(argc, argv, shortopts, longopts, nullptr)) != -1) {
         switch (c) {
@@ -83,6 +85,10 @@ Options parse_options(int argc, char** argv, const char* prog, bool hwt) {
             case 'L':
                 if (!hwt) goto bad;
                 o.max_depth = (int)parse_int(optarg, "-L");
+                break;
+            case 'a':
+                if (!hwt) goto bad;
+                o.approx = true;
                 break;
             case 'o': o.out_file = optarg; break;
             case 'p': o.per_kmer_file = optarg; break;
@@ -113,8 +119,12 @@ Options parse_options(int argc, char** argv, const char* prog, bool hwt) {
     if (hwt) {
         if (o.capacity < 1) { fprintf(stderr, "error: -c must be at least 1\n"); exit(1); }
         if (o.max_depth < 1) { fprintf(stderr, "error: -L must be at least 1\n"); exit(1); }
-        // The tree's internal tables support radii up to 49.
-        if (o.max_radius > 49) o.max_radius = 49;
+        // The tree searches to 3x the radius in its own units, and its internal
+        // tables support up to 49 of those.
+        if (o.max_radius > 16) {
+            fprintf(stderr, "note: hwt supports -r up to 16; using 16\n");
+            o.max_radius = 16;
+        }
     }
     if (o.threads > 0) omp_set_num_threads(o.threads);
     return o;

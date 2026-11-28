@@ -37,11 +37,12 @@ build/linscan -d bat_sample1.fa -d bat_sample2.fq.gz -q RaTG13.fa -r 9 \
 | `-d, --db FILE` | database reads/sequences; repeat for several files | required |
 | `-q, --query FILE` | query sequences; repeat for several files | required |
 | `-k, --kmer INT` | k-mer length: 8, 16 or 32 | 32 |
-| `-r, --max-radius INT` | largest radius (mismatching bases) to search | 9 |
+| `-r, --max-radius INT` | largest radius (mismatching bases) to search; hwt allows up to 16 | 9 |
 | `-n, --max-queries INT` | only use the first INT query k-mers | all |
 | `-t, --threads INT` | worker threads | all cores |
 | `-c, --capacity INT` | *(hwt)* leaf size that triggers a split | 5 |
 | `-L, --max-depth INT` | *(hwt)* maximum tree depth (capped at log2(4k)+1) | 10 |
+| `-a, --approx` | *(hwt)* faster original search rule; may miss matches | off |
 | `-o, --out FILE` | summary table | stdout |
 | `-p, --per-kmer FILE` | one row per query k-mer | off |
 | `-Q, --quiet` | no progress messages | |
@@ -78,26 +79,46 @@ the two tools, so they can be compared directly.
 * **Tree** (`src/node.cpp`): codes are inserted in sorted order. A node at depth
   *d* groups codes by the weights of their 2^*d* chunks. A leaf that reaches
   `capacity` codes splits into children at the next level, until `max-depth`.
-* **Search** (`include/SearchNode.h`): for radius 0, 1, 2, … it visits the
-  nodes whose lower-bound distance to the query equals that radius. In each
-  visited leaf it checks the closest code. A query counts as found at radius *r*
-  if that code has at most *r* mismatching bases. Each query stops at the first
-  radius with a hit. This gives the same per-radius counts as the original
-  experiment, which ran a separate search for every radius.
+* **Search** (`include/SearchNode.h`): a node's lower bound is the L1 distance
+  between its chunk weights and the query's. Nodes are processed in order of
+  lower bound. Each visited node is expanded once, and each child is filed under
+  its own lower bound. In each leaf, the true number of mismatching bases is
+  computed for every code.
+* **Exactness:** chunk weights are position-weighted: `weight()` scores a set bit
+  1–4. So one mismatching base changes the lower bound by 0–3. A match with *m*
+  mismatches is therefore always reached by tree radius 3*m*. Each query stops
+  once its closest match so far is provably the closest. The result is exact, the
+  same as `linscan`, which the tests check k-mer by k-mer.
 
-### Accuracy note
+### Speed and `--approx`
 
-On the synthetic test data, every hit reported by `hwt` is a real match.
-However, `hwt` finds fewer k-mers than `linscan` at radius ≥ 1. It agrees
-exactly at radius 0. Two likely causes:
+Exact search pays for the 3× radius. Against `linscan` on synthetic data, with
+4,000 query 32-mers on 2 threads:
 
-1. The chunk weights are position-weighted (`weight()` in `include/bitops.h`
-   scores bits 1–4 instead of counting them). The r-solution enumeration in
-   `check_r_solution` assumes plain popcounts, with even/odd parity.
-2. A leaf is scanned only once, at the radius equal to its lower bound. A code in
-   that leaf with more mismatches than that radius is never counted.
+| database k-mers | radius 1 | radius 2 | radius 3 |
+|---|---|---|---|
+| 0.4 M | 3.3× faster | about equal | 2.4× slower |
+| 5.2 M | 7.8× faster | 1.6× faster | |
 
-Use `linscan` and `tests/run_tests.sh` to measure recall when changing these.
+The tree's lead grows with database size, because `linscan` time grows linearly
+with it. For large metagenomes at small radii, use `hwt`. For large radii on
+small databases, `linscan` can be quicker.
+
+`--approx` keeps the original search rule. It searches only to tree radius *r*,
+using the r-solution child enumeration, and stops at the first radius where a
+leaf holds a code with at most that many mismatches. It is several times faster
+than exact mode. Every hit it reports is real, but it misses many matches at
+radius ≥ 1: on the test genome at radius 6 it found 92% of them, and at radius 1
+only 68%. It reproduces the original experiment's numbers.
+
+Two bugs in the original search were found and fixed along the way:
+
+* After dropping a leaf from a radius list, the loop stopped processing that
+  list, skipping the other nodes waiting at that radius.
+* A leaf counted as a hit only if the code had at most *radius* mismatches. A
+  leaf is scanned only once, at its lower-bound radius, so a closer-looking leaf
+  holding a match with more mismatches than that was never counted. This was the
+  main cause of the missed matches.
 
 ## Tests
 
@@ -108,10 +129,11 @@ tests/run_tests.sh build
 The script generates synthetic data (`tests/make_test_data.py`) and runs both
 tools. It checks four things:
 
-* every `hwt` hit is confirmed by `linscan`;
-* the two tools agree at radius 0;
+* `hwt` gives the same answer as `linscan` for every query k-mer, at k = 32 and
+  k = 16;
+* every `--approx` hit is confirmed by `linscan`;
 * results are identical with 1 and 2 threads;
-* the original 10-query experiment reproduces its original counts.
+* `--approx` on the original 10-query experiment reproduces its original counts.
 
 ## Notes on history
 

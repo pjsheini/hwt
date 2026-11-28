@@ -10,6 +10,10 @@
 #include <utility>
 #include <stack.h>
 
+// weight() in bitops.h scores a set bit 1..4 by its position in the 4-bit group,
+// so changing one base changes a chunk's weight by at most 4 - 1 = 3.
+#define MAX_WEIGHT_STEP 3
+
 static bool abs_compare(int a, int b)
 {
     return (std::abs(a) < std::abs(b));
@@ -75,8 +79,12 @@ public:
 	int lower_bound_distance(Node*);
 	void linear_scan_node(Node*);
 	int num_compare;
-	int found_radius;      // smallest radius at which the query was found, -1 if none
-	bool stop_at_first;    // stop the search at the first radius with a hit
+	int found_radius;      // smallest number of mismatching bases found, -1 if none within max_mismatch
+	int max_mismatch;      // largest number of mismatching bases to report
+	int best_mm;           // fewest mismatches among all codes scanned so far, -1 if none
+	bool expand_all;       // child-expansion strategy, see HNN_search
+	bool approx;           // original rule: stop at the first tree radius with a code
+	                       // within that many mismatches (fast, may miss matches)
 	UINT32** results;
 	UINT32* res;
 
@@ -128,7 +136,10 @@ SearchNode::SearchNode(UINT8* _code,UINT32 _B_over_8, int _max_lvl ,int _R, int 
 	for(int i=0;i<B+1;i++)
 		stacks_hammd[i] = new stack();
 	found_radius = -1;
-	stop_at_first = true;
+	max_mismatch = 0;
+	best_mm = -1;
+	expand_all = true;
+	approx = false;
 	par_solutions();
 
 
@@ -152,6 +163,7 @@ void SearchNode::setQuery(UINT8* _query) {
 	num_compare = 0;
 	num_found = 0;
 	found_radius = -1;
+	best_mm = -1;
 
 	// reuse the per-radius stacks instead of allocating new ones per query
 	for(int i=0;i<B+1;i++)
@@ -224,10 +236,10 @@ tuple<int,int> SearchNode::HNN_search() {
 			cur = stacks_hammd[stack_iter]->head;
 			nodevisit++;
 			while(cur!=nullptr) {
-				if(false)
-					all_chilld =true;
-				else
-					all_chilld = false;
+				// expand_all: visit each node once, at its own lower bound, and file every
+				// child under the child's lower bound. Otherwise use the original
+				// r-solution enumeration, which revisits nodes at each radius.
+				all_chilld = expand_all;
                 /*printf("Hamming radius = %d  %ld %d\n",hamm_radius, sizeof(stacks_hammd)/sizeof(stacks_hammd[0]), stack_iter);*/
                 //int subsize = sizeof(cur->current->subnorms)/sizeof(cur->current->subnorms[0]);
                 /*for (int j=0;j< subsize;j++)
@@ -268,43 +280,19 @@ tuple<int,int> SearchNode::HNN_search() {
 
 				else {
                     
-					if(cur->current->isleaf) { // for the first elements of stacks that are leaf (only these can be leaf)
-						stacks_hammd[stack_iter]->size--;
+					if(cur->current->isleaf) { // leaves pushed at the root level: scanned once, then dropped
+						// Unlink this entry and carry on with the rest of the stack. (The
+						// original code stopped processing the stack here, which skipped every
+						// other node waiting at this radius and caused missed matches.)
 						entry* ent = cur;
-                        //cout<< "here24"<<endl;
-						if(ent->next==nullptr && ent->prev==nullptr)
-						{
-							stacks_hammd[stack_iter]->head = nullptr;
-							stacks_hammd[stack_iter]->tail = nullptr;
-							delete ent;
-                            break;
-
-						}
-						else if(ent->next==nullptr) {//last element of linked list
-							stacks_hammd[stack_iter]->tail = ent->prev;
-							ent->prev->next = nullptr;
-							delete ent;
-                            //cout<< "here240"<<endl;
-                            break;
-
-						}
-						else if(ent->prev == nullptr) {//head element of linked list
-							stacks_hammd[stack_iter]->head = ent->next;
-							ent->next->prev = nullptr;
-							delete ent;
-                            //cout<< "here241"<<endl;
-                            break;
-
-						}
-						else {
-							ent->next->prev = ent->prev;
-							ent->prev->next = ent->next;
-							delete ent;
-                            break;
-                            
-						}
+						cur = cur->next;
+						stack* st = stacks_hammd[stack_iter];
+						st->size--;
+						if(ent->prev) ent->prev->next = ent->next; else st->head = ent->next;
+						if(ent->next) ent->next->prev = ent->prev; else st->tail = ent->prev;
+						delete ent;
+						continue;
 					}
-                    //cout<< "here242"<<endl;
 					cur = cur->next;
 				}
 
@@ -324,10 +312,18 @@ tuple<int,int> SearchNode::HNN_search() {
 		//	break;
 		//}
         //break;
-		if(num_found > 0 && found_radius < 0) {
-			found_radius = hamm_radius;
-			if(stop_at_first)
+		// Every code with m mismatching bases sits in a leaf whose lower bound is
+		// at most MAX_WEIGHT_STEP * m, so once this level is done, all codes with
+		// MAX_WEIGHT_STEP * m <= hamm_radius have been scanned and best_mm is exact.
+		if(approx) {
+			if(num_found > 0) {
+				found_radius = hamm_radius;
 				break;
+			}
+		}
+		else if(best_mm >= 0 && best_mm <= max_mismatch && MAX_WEIGHT_STEP * best_mm <= hamm_radius) {
+			found_radius = best_mm;
+			break;
 		}
 		hamm_radius++;
 		
@@ -387,11 +383,13 @@ int SearchNode::lower_bound_distance(Node* node) {
     //cout<< "sumDiff is "<< sum_diff<<endl;
 	return sum_diff;
 }
-// Scans every code stored in a leaf. A code's distance to the query is the
-// number of mismatching bases (k minus the number of shared one-hot bits). The
-// query counts as found in this leaf if its closest code is within the current
-// radius. This is the same rule as the original string-based version, using
-// popcount instead of building bit strings, and works for any supported k.
+// Scans every code stored in a leaf and records the fewest mismatching bases
+// (k minus the number of shared one-hot bits) seen so far for this query.
+// Note the tree radius is in weighted-norm units, not mismatches: one
+// mismatching base changes a chunk's weight by 0..MAX_WEIGHT_STEP, so a code
+// can have more mismatches than the radius at which its leaf is scanned. The
+// original rule (count a hit only if mismatches <= current radius) therefore
+// missed real matches; HNN_search now decides once best_mm is provably exact.
 void SearchNode::linear_scan_node(Node* node) {
 	if(lower_bound_distance(node) != hamm_radius) {
 		printf("error2, hamm radius is%d but lower is %d, and depth is %d\n",hamm_radius,lower_bound_distance(node),node->depth);
@@ -408,8 +406,13 @@ void SearchNode::linear_scan_node(Node* node) {
 			best = shared;
 		num_compare++;
 	}
-	if(best >= 0 && k - best <= hamm_radius)
-		num_found++;
+	if(best >= 0) {
+		int mm = k - best;
+		if(best_mm < 0 || mm < best_mm)
+			best_mm = mm;
+		if(mm <= hamm_radius)
+			num_found++;
+	}
 }
 
 
@@ -419,7 +422,7 @@ void SearchNode::all_children(Node* node) {
 		int a = lower_bound_distance(temp);
 		if(a==hamm_radius && temp->isleaf)
 			linear_scan_node(temp);
-		else if(a>=hamm_radius)
+		else if(a>=hamm_radius && a<R)  // beyond the search radius: never needed
 			stacks_hammd[a]->push(temp);
 	}
 

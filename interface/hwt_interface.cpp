@@ -68,9 +68,8 @@ int main(int argc, char** argv) {
                 (unsigned long long)expansions, build_s, peak_rss_mb());
 
     // ---- search ----
-    // Searching with radius R covers radii 0..R-1; we stop each query at the
-    // first radius with a hit, which gives the same per-radius counts as
-    // re-running the original search for every R.
+    // Each query stops as soon as its closest match is known exactly, so one
+    // pass gives the smallest number of mismatches for every query k-mer.
     const size_t nq = in.query_kmers.size();
     std::vector<int> found(nq, -1);
     std::vector<uint64_t> comparisons(nq, 0);
@@ -79,8 +78,14 @@ int main(int argc, char** argv) {
 #pragma omp parallel
     {
         // Each thread has its own search state; the tree is only read.
-        SearchNode* sn = new SearchNode(codes_db, B_over_8, max_tree_lvl, opt.max_radius + 1, 10,
-                                        root_node, 1);
+        // Tree radii are in weighted-norm units: to be sure of every match with
+        // up to max_radius mismatching bases we search to MAX_WEIGHT_STEP times that.
+        // (--approx keeps the original, faster rule of searching only to max_radius.)
+        int levels = (opt.approx ? 1 : MAX_WEIGHT_STEP) * opt.max_radius + 1;
+        SearchNode* sn = new SearchNode(codes_db, B_over_8, max_tree_lvl, levels, 10, root_node, 1);
+        sn->max_mismatch = opt.max_radius;
+        sn->approx = opt.approx;
+        sn->expand_all = !opt.approx;  // fastest strategy for each mode (measured)
 #pragma omp for schedule(dynamic, 16)
         for (size_t i = 0; i < nq; i++) {
             sn->setQuery(in.query_codes.data() + i * B_over_8);
@@ -97,7 +102,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "  %.2fs, %llu code comparisons (%.1f per query), peak memory %.1f MB\n",
                 search_s, (unsigned long long)total_cmp, (double)total_cmp / nq, peak_rss_mb());
 
-    write_results(opt, in, found, "hwt", search_s, &comparisons);
+    write_results(opt, in, found, opt.approx ? "hwt-approx" : "hwt", search_s, &comparisons);
     delete root_node;
     return 0;
 }
